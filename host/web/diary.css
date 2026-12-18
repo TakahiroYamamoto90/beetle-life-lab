@@ -32,6 +32,10 @@ button{cursor:pointer;border-color:#9fb3a7;background:#f4f8f5}
 .when small{display:block}
 .text{font-size:15px}
 .conds{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}
+.observation-mode-badge{display:inline-flex;align-items:center;padding:4px 10px;border:2px solid #2f7a55;border-radius:10px;background:#d8f0df;color:#17482f;font-size:13px;line-height:1.3;font-weight:800}
+.observation-mode-badge.mode-explore{border-color:#3474b8;background:#e0efff;color:#173d68}
+.observation-mode-badge.mode-hold{border-color:#a06a19;background:#fff0d1;color:#67420c}
+.observation-mode-badge.mode-unknown{border-color:#89938e;background:#eceeed;color:#4e5853}
 .chip{font-size:12px;padding:1px 9px;border-radius:11px;background:var(--wash);display:inline-flex;align-items:center;gap:3px}
 .chip .ms{font-size:15px}
 .chip.low{background:#dcefee;color:#0e5f66}

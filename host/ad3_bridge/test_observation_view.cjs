@@ -42,6 +42,14 @@ test('committed demo scenarios are SYNTHETIC and use known reasons', () => {
       for (const code of step.reasons) assert.ok(view.REASON_TEXT[code], code);
 });
 
+test('demo has one observation-mode badge, outside stage for all layouts', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'demo.html'), 'utf8');
+  assert.match(html, /<footer class="foot"[\s\S]*?<\/div>\s*<div class="observation-mode-gutter">/,
+    'mode badge gutter must follow and sit outside the scaled stage');
+  assert.equal((html.match(/class="observation-mode-badge/g) || []).length, 1);
+  assert.doesNotMatch(html, /flowObservationModeBadge/);
+});
+
 test('model output is labelled reference-only, with view caveats and no detection words', () => {
   const model = { name: 'larva_visibility_int8_vela', version: '1.4.0', recipe: 'v12-192' };
   const shot = (pose, view, prediction, m = model) => ({ result: { capture: 'SUCCESS' },

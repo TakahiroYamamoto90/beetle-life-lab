@@ -519,6 +519,67 @@ class PlayableVideoTest(unittest.TestCase):
                 shutil.rmtree(cache, ignore_errors=True)
 
 
+class WaveSummaryTest(unittest.TestCase):
+    def test_wave_rms_ac_and_peaks_for_the_diary(self):
+        """/api/review/wave (観察日記 v3 sparkline): the AC RMS (mean removed) of a DC + sine is A/sqrt(2)
+        in mV, the two channels keep their order of size on the shared unit, a single-sample spike
+        survives the min/max envelope, and points sets the bin count (default unchanged)."""
+        import numpy as np
+        from review import FS
+        with recorded_run() as output:
+            run = output / RUN
+            n = 3 * FS
+            t = np.arange(n) / FS
+            ch1 = 0.5 + 0.002 * np.sin(2 * np.pi * 100 * t)    # 2 mV amplitude on 0.5 V DC
+            ch2 = -0.2 + 0.010 * np.sin(2 * np.pi * 50 * t)    # 10 mV amplitude on -0.2 V DC
+            spike = int(1.2345 * FS)
+            ch2[spike] = -0.2 + 0.05                            # one sample, 50 mV above the baseline
+            np.column_stack([ch1, ch2]).astype('<f8').tofile(run / 'samples.f64')
+            store = ReviewStore(output)
+            w = store.wave(RUN, 1.0, 2.0, points=60)
+            self.assertEqual(len(w['t']), 60)
+            self.assertEqual(w['unit'], 'mV')
+            self.assertAlmostEqual(w['ch1_rms_ac'], 2 / 2 ** .5, delta=0.01)
+            self.assertAlmostEqual(w['ch2_rms_ac'], 10 / 2 ** .5, delta=0.05)  # the spike adds a little
+            self.assertGreater(w['ch2_rms_ac'], w['ch1_rms_ac'])
+            self.assertAlmostEqual(max(w['ch2_max']), 50, delta=1)  # not averaged away
+            self.assertEqual(len(store.wave(RUN, 1.0, 1.1)['t']), 2000)
+
+    def test_windows_for_the_hour_overview(self):
+        """/api/review/windows (観察日記 v6 hour overview): the live trigger windows binned to 1 s keep the
+        maximum (peaks survive), a missing value stays None (not 0), masked/active are kept if any window
+        was, the run's files are not changed, and without the RMS cache nothing is computed in the
+        request (PENDING); with the cache the RMS is in mV. A run without trigger_windows.csv is NONE."""
+        import numpy as np
+        from review import FS
+        with recorded_run() as output:
+            run = output / RUN
+            store = ReviewStore(output)
+            store._low_rows = lambda path, compute=True: None  # no cache yet: the request computes nothing (no worker here)
+            empty = store.windows(RUN)
+            self.assertEqual(empty['source'], 'NONE')
+            self.assertTrue(all(v is None for v in empty['forest_p']))
+            rows = ['t_center_s,forest_p,ratio,active,masked', '0.125,,,0,0', '0.375,0.2,1.5,0,0', '0.625,0.7,4.0,1,0',
+                    '0.875,0.3,2.0,0,1', '1.125,,,0,1', '2.125,0.1,0.9,0,0']
+            (run / 'trigger_windows.csv').write_text('\n'.join(rows) + '\n', encoding='utf-8')
+            before = digests(run)
+            w = store.windows(RUN)
+            self.assertEqual(w['source'], 'LIVE_RECORD')
+            self.assertEqual(w['t'][:3], [0.5, 1.5, 2.5])
+            self.assertEqual(w['forest_p'], [0.7, None, 0.1])  # max of the second, missing stays None
+            self.assertEqual(w['ratio'], [4.0, None, 0.9])
+            self.assertEqual([w['active'], w['masked']], [[1, 0, 0], [1, 1, 0]])
+            self.assertEqual(w['rms_status'], 'PENDING')
+            self.assertEqual(w['biological_activity'], 'UNKNOWN')
+            store._low_rows = lambda path, compute=True: (np.array([0.125, 0.375, 1.125]), np.array([1e-4, 3e-4, np.nan]), np.array([2e-3, 1e-3, 5e-4]))
+            w = store.windows(RUN)
+            self.assertEqual([w['rms_status'], w['unit']], ['OK', 'mV'])
+            self.assertEqual(w['ch2_rms'][0], 2.0)  # mV, maximum of the second
+            self.assertEqual(w['ch1_rms'][0], 0.3)
+            self.assertEqual([w['ch1_rms'][1], w['ch2_rms'][1]], [None, None])  # a NaN window is skipped, not 0
+            self.assertEqual(digests(run), before)
+
+
 class EpisodeViewTest(unittest.TestCase):
     def test_episode_cards_join_candidate_steps_shots_and_answers_read_only(self):
         manifest_extra = dict(acquisition=dict(sample_clock_reference=dict(pc_utc_before_ms=1794571200000,
@@ -569,6 +630,12 @@ class EpisodeViewTest(unittest.TestCase):
             self.assertEqual(data['low_activity']['biological_activity'], 'UNKNOWN')
             self.assertIsInstance(first['low_activity'], list)
             # The 観察日記 entry of the same run: counts, verified photos, answers; read-only, LIVE only.
+            # v3: the arm log gives the capture start and what the arm did after the episode
+            (run / 'actuation.jsonl').write_text('\n'.join(json.dumps(x) for x in [
+                dict(kind='CAPTURE_BEGIN', received_at_pc=zero + '1.700+00:00', action_id='obs-' + 'a' * 32 + '-1', pose='FRONT', candidate_seq=1),
+                dict(kind='PARK_BEGIN', received_at_pc=zero + '2.000+00:00', pose='FRONT', candidate_seq=1, target_us='890'),
+                dict(kind='SERVO_LOG', received_at_pc=zero + '2.100+00:00')]) + '\n', encoding='utf-8')
+            before = digests(run)
             diary = store.diary()
             self.assertEqual(digests(run), before)
             self.assertEqual((diary['mock_runs'], diary['biological_activity']), (0, 'UNKNOWN'))
@@ -577,7 +644,25 @@ class EpisodeViewTest(unittest.TestCase):
                               entry['failed'], entry['answered']), ('box-9', 'test run', 2, 1, 1, 0, 2))
             self.assertEqual(entry['answer_counts'], dict(LARVA=0, DIG=1, NOISE=1))
             self.assertEqual(entry['photos'], [dict(action_id='obs-' + 'a' * 32 + '-1', url='/files/x/1.jpg',
-                                                    pose='FRONT', candidate_seq=1)])
+                                                    pose='FRONT', candidate_seq=1, time_pc=None, step=0, ai=None,
+                                                    captured_pc=zero + '1.700+00:00')])
+            # 観察日記 v2: candidate times and why it waited (context codes left out)
+            self.assertEqual((entry['candidate_offsets_s'], entry['wait_reasons'], entry['waits_pc']),
+                             ([1.0, 2.2], dict(SELF_ACTUATION_RECENT=1), [None]))
+            # 観察日記 v2 timeline: what started each signal, and every decided step tied to its candidate
+            self.assertEqual([(x['t_s'], x['by']) for x in entry['signals']], [(1.0, ['B2']), (2.2, ['FOREST'])])
+            # v3: each method's own score, missing = None (never 0); B2 score only for a B2 trigger
+            self.assertEqual([(x['forest_p'], x['ratio'], x['b2_score']) for x in entry['signals']], [(None, None, 9.0), (0.8, 2.1, None)])
+            self.assertEqual([(o['seq'], o['kind'], o['pose'], o['reasons']) for o in entry['outcomes']],
+                             [(entry['signals'][0]['seq'], 'PHOTO', 'FRONT', []),
+                              (entry['signals'][0]['seq'], 'END', None, []),  # the closing NONE step (v3)
+                              (entry['signals'][1]['seq'], 'WAIT', None, ['SELF_ACTUATION_RECENT'])])
+            self.assertEqual([(a['kind'], a['seq']) for a in entry['arm']], [('CAPTURE_BEGIN', 1), ('PARK_BEGIN', 1)])  # other lines left out
+            self.assertIsNone(entry['observation_mode'])  # older manifest: not recorded
+            scales = diary['trigger_scales']
+            self.assertEqual((scales['ratio']['threshold'], scales['b2']['threshold']), (3.0, 4.0))
+            self.assertTrue(0 < scales['forest']['threshold'] < 1)
+            self.assertEqual(entry['outcomes'][0]['action_id'], entry['photos'][0]['action_id'])
             manifest['origin'] = 'SYNTHETIC'
             (run / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
             self.assertEqual((store.diary()['entries'], store.diary()['mock_runs']), ([], 1))
@@ -606,8 +691,8 @@ class PageScriptTest(unittest.TestCase):
         try:
             pages = [Path(__file__).with_name('index.html'), Path(__file__).with_name('review.html'),
                      Path(__file__).with_name('episodes.html'), Path(__file__).with_name('demo.html'),
-                     Path(__file__).with_name('diary.html'),
-                     ROOT / 'host' / 'vision_capture' / 'index.html']
+                     Path(__file__).with_name('diary.html'), Path(__file__).with_name('diary_v2.html'),
+                     Path(__file__).with_name('diary_v3.html'), Path(__file__).with_name('diary_v4.html'), Path(__file__).with_name('diary_v5.html'), Path(__file__).with_name('diary_v6.html'), Path(__file__).with_name('diary_v7.html'), ROOT / 'host' / 'vision_capture' / 'index.html']
             for file in pages:
                 name = file.parent.name + '-' + file.name
                 page = file.read_text(encoding='utf-8')
@@ -808,6 +893,351 @@ class PageScriptTest(unittest.TestCase):
             self.assertNotIn('幼虫が動', text)
             self.assertNotIn('いません。', text.replace('撮影はしていません。', ''))
 
+    def test_diary_v2_days_photos_and_hours(self):
+        """/diary-v2: days are JST and split at midnight; signals and photos are counted at their own
+        time (unique photo ids); the representative photos are human-visible ones, first one per
+        episode; the image AI is kept apart; an hour without measurement is not zero signals."""
+        import subprocess
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('node is not installed')
+        module = (ROOT / 'host/web/diary_v2/text.js').as_uri()
+        script = ('import(process.argv[1]).then(m=>{'
+                  # 23:50 JST for 20 min: crosses midnight; one signal each side; 4 photos, one repeated
+                  'const ph=(id,t,seq,step,ai)=>({action_id:id,url:"/"+id,pose:"TOP",candidate_seq:seq,time_pc:t,step,ai});'
+                  'const A={class_name:"VISIBLE_LARVA",score:95};'
+                  'const e={run:"r1",started_at_pc:"2026-11-23T14:50:00+00:00",duration_s:1200,candidates:2,candidate_offsets_s:[60,900],'
+                  'waits_pc:["2026-11-23T15:05:00+00:00"],photos:[ph("a","2026-11-23T14:51:05+00:00",1,0,A),ph("b","2026-11-23T15:00:30+00:00",2,0,A),'
+                  'ph("c","2026-11-23T15:00:45+00:00",2,1,null),ph("d","2026-11-23T15:01:00+00:00",2,2,A),ph("a","2026-11-23T14:51:05+00:00",1,0,A)]};'
+                  'const labels={a:{label:"larva_visible"},b:{label:"larva_visible"},c:{label:"background"},d:{label:"unreviewed"}};'
+                  'const days=m.buildDays([e]);const keys=m.dayKeys(days);const d1=days.get("2026-11-23"),d2=days.get("2026-11-24");'
+                  'const c2=m.photoCounts(d2.photos,labels);const h1=m.hourly(d1),h2=m.hourly(d2);'
+                  'console.log(JSON.stringify({keys,min:[d1.measuredMs/6e4,d2.measuredMs/6e4],sig:[d1.signals.length,d2.signals.length],'
+                  'photos:[d1.photos.map(p=>p.action_id),d2.photos.map(p=>p.action_id)],waits:[d1.waits,d2.waits],c2,'
+                  'rep:m.representative(d2.photos,labels).picked.map(p=>p.action_id),ai:m.aiOnly(d2.photos,labels).map(p=>p.action_id),'
+                  'h1:[h1[22].measuredMin,h1[23].measuredMin,h1[23].signals],h2:[h2[0].measuredMin,h2[0].signals,h2[1].measuredMin],'
+                  's:m.daySentence(d2,c2),quiet:m.daySentence({...d2,signals:[]},{total:0,visible:0,unchecked:0}),none:m.daySentence(null),'
+                  'rec:m.recordSentence({...e,candidates:0}),prev:m.shiftDay("2026-11-24",-1)}))})')
+        result = subprocess.run([node, '-e', script, module], capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(result.returncode, 0, result.stderr[:600])
+        out = json.loads(result.stdout)
+        self.assertEqual(out['keys'], ['2026-11-24', '2026-11-23'])  # newest first, JST
+        self.assertEqual(out['min'], [10, 10])  # 23:50-24:00 and 00:00-00:10
+        self.assertEqual(out['sig'], [1, 1])
+        self.assertEqual(out['photos'], [['a'], ['b', 'c', 'd']])  # the repeated id is counted once
+        self.assertEqual(out['waits'], [0, 1])
+        self.assertEqual(out['c2'], dict(total=3, visible=1, checked=2, unchecked=1, aiVisible=2, aiOnly=1))
+        self.assertEqual(out['rep'], ['b'])  # human-visible only
+        self.assertEqual(out['ai'], ['d'])  # AI "visible", no human check: apart, never promoted
+        self.assertEqual(out['h1'], [0, 10, 1])  # hour 22 not measured (0 min), not "0 signals"
+        self.assertEqual(out['h2'], [10, 1, 0])
+        self.assertIn('活動の合図が 1 回記録され、写真を 3 枚撮影しました。', out['s'])
+        self.assertIn('人が幼虫を確認した写真が 1 枚あります。', out['s'])
+        self.assertIn('まだ確認されていません', out['s'])
+        self.assertIn('計測中、活動の合図は記録されませんでした。', out['quiet'])
+        self.assertEqual(out['none'], 'この日の計測記録はありません。')
+        self.assertEqual(out['rec'], '計測中、活動の合図は記録されませんでした。')
+        self.assertEqual(out['prev'], '2026-11-23')
+        for text in (out['s'], out['quiet'], out['rec']):
+            for word in ('静か', '幼虫が動', '活動がなかった', '元気', '異常なし'):
+                self.assertNotIn(word, text)
+
+    def test_diary_v2_timeline_signals_with_their_steps(self):
+        """/diary-v2 時系列: signals of the day in time order, each with its steps (photo, wait) in step
+        order; the gap to the previous signal says when unmeasured time lies between; a signal of the
+        previous day is left out; measured spans closer than a minute are joined."""
+        import subprocess
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('node is not installed')
+        module = (ROOT / 'host/web/diary_v2/text.js').as_uri()
+        script = ('import(process.argv[1]).then(m=>{'
+                  # run A 10:00-10:10 JST, run B 10:10:30-10:20 (joined), run C 12:00-12:05 (after a gap)
+                  'const run=(id,start,dur,sig,out,ph)=>({run:id,started_at_pc:start,duration_s:dur,forwarded:true,signals:sig,outcomes:out,photos:ph});'
+                  'const A=run("A","2026-11-18T01:00:00+00:00",600,[{seq:1,t_s:60,by:["B2"]},{seq:2,t_s:300,by:["FOREST","RATIO_3"]}],'
+                  '[{seq:1,step:1,kind:"PHOTO",action_id:"a2",pose:"TOP",time_pc:"2026-11-18T01:01:08+00:00"},'
+                  '{seq:1,step:0,kind:"PHOTO",action_id:"a1",pose:"FRONT",time_pc:"2026-11-18T01:01:03+00:00"},'
+                  '{seq:2,step:0,kind:"WAIT",reasons:["SELF_ACTUATION_RECENT"],time_pc:"2026-11-18T01:05:01+00:00"}],'
+                  '[{action_id:"a1",url:"/a1",pose:"FRONT",candidate_seq:1,time_pc:"2026-11-18T01:01:03+00:00"},'
+                  '{action_id:"a2",url:"/a2",pose:"TOP",candidate_seq:1,time_pc:"2026-11-18T01:01:08+00:00"}]);'
+                  'const B=run("B","2026-11-18T01:10:30+00:00",570,[{seq:1,t_s:30,by:["B2"]}],[],[]);'
+                  'const C=run("C","2026-11-18T03:00:00+00:00",300,[{seq:1,t_s:10,by:[]}],[{seq:1,step:0,kind:"FAILED",pose:"BACK"}],[]);'
+                  # a run of the day before: its signal is not on 11-18
+                  'const P=run("P","2026-11-17T14:00:00+00:00",120,[{seq:1,t_s:5,by:["B2"]}],[],[]);'
+                  'const d=m.buildDays([A,B,C,P]).get("2026-11-18");const tl=m.dayTimeline(d);'
+                  'console.log(JSON.stringify({spans:tl.spans.length,sig:tl.signals.map(s=>[s.run,s.sinceMs==null?null:s.sinceMs/1e3,s.acrossBreak,s.hour,'
+                  's.steps.map(x=>x.kind+":"+(x.photo?x.photo.action_id:"-"))]),'
+                  'gap:[m.gapText(45e3),m.gapText(192e3),m.gapText(6300e3)],by:m.triggerText(["FOREST","RATIO_3"])}))})')
+        result = subprocess.run([node, '-e', script, module], capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(result.returncode, 0, result.stderr[:600])
+        out = json.loads(result.stdout)
+        self.assertEqual(out['spans'], 2)  # A and B joined (30 s apart), C separate
+        self.assertEqual(out['sig'], [
+            ['A', None, False, 10, ['PHOTO:a1', 'PHOTO:a2']],  # steps in step order, photos joined by id
+            ['A', 240, False, 10, ['WAIT:-']],
+            ['B', 360, False, 10, []],  # same joined span: not across a break
+            ['C', 6550, True, 12, ['FAILED:-']]])  # unmeasured time lies between
+        self.assertEqual(out['gap'], ['45秒', '3分12秒', '1時間45分'])
+        self.assertEqual(out['by'], '振動AI（1–40 Hz）・揺れの比')
+
+    def test_diary_v3_ai_human_highlight_steps_and_scores(self):
+        """/diary-v2 (v3 brief): the image AI shows the class it chose with THAT class's score (visible 98
+        and not-visible 98 never look alike, no 100 - score); missing/out-of-range are not values; the
+        highlight keeps human-visible, AI candidates no human checked (a human 'not visible' is never one)
+        and the rest apart; steps are executed facts with the arm's park/stay from the log; trigger
+        scores stay on their own scales and a missing score is not 0."""
+        import subprocess
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('node is not installed')
+        module = (ROOT / 'host/web/diary_v2/text.js').as_uri()
+        script = ('import(process.argv[1]).then(m=>{'
+                  'const V=s=>({class_name:"VISIBLE_LARVA",score:s}),N=s=>({class_name:"NO_VISIBLE_LARVA",score:s});'
+                  'const ai=[V(98),N(98),null,V(120),{class_name:"X",score:5},V(0),V(79)].map(a=>{const v=m.aiView(a);return [v.state,v.label,v.score??null,!!v.candidate]});'
+                  'const P=(id,seq,t,a,pose)=>({action_id:id,run:"r",candidate_seq:seq,ms:t,ai:a,pose,url:"/"+id});'
+                  'const photos=[P("h2",2,20,N(90),"TOP"),P("h1",1,10,V(60),"FRONT"),P("h1b",1,11,V(90),"TOP"),P("a1",3,30,V(98),"BACK"),'
+                  'P("x1",4,40,V(99),"BACK"),P("o1",5,50,N(99),"FRONT")];'
+                  'const labels={h1:{label:"larva_visible"},h1b:{label:"larva_visible"},h2:{label:"larva_visible"},x1:{label:"background"}};'
+                  'const g=m.highlightGroups(photos,labels,6);'
+                  'const hv=["h1","x1","o1"].map(id=>m.humanView({action_id:id},labels).state);'
+                  # steps: candidate 3 photographed TOP (not visible) then BACK (visible 98) -> stops; arm stays (no park),
+                  # the next signal of the run is taken from BACK without a move; candidate 4 ends by budget and parks
+                  'const ph=(id,pose,a)=>({kind:"PHOTO",pose,action_id:id,photo:{action_id:id,pose,ai:a}});'
+                  'const s3={run:"r",seq:3,steps:[ph("t3","TOP",N(94)),ph("b3","BACK",V(98))]};'
+                  'const s4={run:"r",seq:4,steps:[ph("b4","BACK",V(99)),ph("f4","FRONT",N(98)),ph("t4","TOP",N(96)),{kind:"END",reasons:["EPISODE_BUDGET_EXHAUSTED"]}]};'
+                  'const s5={run:"r",seq:5,steps:[{kind:"WAIT",reasons:["SELF_ACTUATION_RECENT"]}]};'
+                  'const T=s=>"2026-11-23T20:38:"+String(s).padStart(2,"0")+"+00:00",A=(kind,s,id,pose,seq)=>({kind,time_pc:T(s),action_id:id,pose,seq});'
+                  'const entry={arm:[A("MOVE_BEGIN",1,"t3","TOP",3),A("CAPTURE_BEGIN",2,"t3","TOP",3),A("MOVE_BEGIN",3,"b3","BACK",3),A("CAPTURE_BEGIN",4,"b3","BACK",3),'
+                  'A("CAPTURE_BEGIN",10,"b4","BACK",4),A("MOVE_BEGIN",11,"f4","FRONT",4),A("CAPTURE_BEGIN",12,"f4","FRONT",4),A("MOVE_BEGIN",13,"t4","TOP",4),'
+                  'A("CAPTURE_BEGIN",14,"t4","TOP",4),A("PARK_BEGIN",15,undefined,"FRONT",5)]};'
+                  'const e3=m.episodeSteps(s3,entry,s4),e4=m.episodeSteps(s4,entry,s5),e5=m.episodeSteps(s5,entry,null),e0=m.episodeSteps(s3,{arm:[]},s4);'
+                  'const sc=m.signalScores({by:["FOREST"],forest_p:0.597,ratio:2.7,b2_score:null},{forest:{threshold:0.5781},ratio:{threshold:3},b2:{threshold:4}});'
+                  'const sb=m.signalScores({by:["B2"],forest_p:null,ratio:null,b2_score:40},{b2:{threshold:4}});'
+                  'const d={key:"2026-11-24",photos:[{...P("h1",1,0,V(60)),ms:Date.parse("2026-11-24T05:10:00+09:00")},'
+                  '{...P("a1",3,0,V(98)),ms:Date.parse("2026-11-24T05:20:00+09:00")},{...P("o1",5,0,N(99)),ms:Date.parse("2026-11-24T05:40:00+09:00")}]};'
+                  'const bins=m.photoBins(d,labels,30);'
+                  'const pt=[m.photoTime({captured_pc:"2026-11-24T00:00:01+00:00",time_pc:"2026-11-24T00:00:20+00:00"},0).basis,m.photoTime({time_pc:"2026-11-24T00:00:20+00:00"},0).basis,m.photoTime({},5)];'
+                  'console.log(JSON.stringify({ai,g:{human:g.human.map(p=>p.action_id),ai:g.ai.map(p=>p.action_id),other:g.other.map(p=>p.action_id),counts:g.counts},hv,'
+                  'e3:[e3.steps.length,e3.end.code,e3.after&&e3.after.code,e3.after&&e3.after.pose,e3.after&&e3.after.reused],'
+                  'e4:[e4.end.code,e4.after&&e4.after.code],e5:[e5.end.code,e5.steps[0].waitType,e5.after],e0:e0.after,'
+                  'sc:sc.map(s=>[s.key,s.value,s.threshold,s.triggered,Math.round(s.pct)]),sb:sb.map(s=>[s.key,s.over,s.pct]),'
+                  'bins:[bins[10],bins[11]],pt}))})')
+        result = subprocess.run([node, '-e', script, module], capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(result.returncode, 0, result.stderr[:600])
+        out = json.loads(result.stdout)
+        self.assertEqual(out['ai'], [['visible', '可視判定', 98, True], ['not_visible', '非可視判定', 98, False],
+                                     ['none', '判定なし', None, False], ['error', '値が範囲外', None, False],
+                                     ['error', '不明なクラス', None, False], ['visible', '可視判定', 0, False],  # 0 is a value
+                                     ['visible', '可視判定', 79, False]])  # below 80: not a candidate
+        self.assertEqual(out['g']['human'], ['h1', 'h2', 'h1b'])  # first per episode, then the rest; by time
+        self.assertEqual(out['g']['ai'], ['a1'])  # x1: AI visible but a human said not visible -> not a candidate
+        self.assertEqual(out['g']['other'], ['x1', 'o1'])
+        self.assertEqual(out['hv'], ['visible', 'not_visible', 'unreviewed'])
+        self.assertEqual(out['e3'], [2, 'AI_VISIBLE', 'STAYED', 'BACK', True])  # held at BACK, re-taken without a move
+        self.assertEqual(out['e4'], ['BUDGET', 'PARK'])  # by time: the park line names a later signal (seq 5)
+        self.assertEqual(out['e5'], ['WAITED', 'SUPPRESS', None])  # a held-back answer, not a position hold
+        self.assertIsNone(out['e0'])  # no arm log: nothing said about the arm
+        self.assertEqual(out['sc'], [['forest', 0.597, 0.5781, True, 60], ['ratio', 2.7, 3, False, 23]])  # no b2 entry: missing, not 0
+        self.assertEqual(out['sb'], [['b2', True, 100]])  # above the bar range: kept, marked over
+        self.assertEqual(out['bins'], [dict(i=10, human=1, ai=1, other=0), dict(i=11, human=0, ai=0, other=1)])
+        self.assertEqual(out['pt'], ['CAPTURE', 'DECISION_RECEIPT', dict(ms=5, basis='RUN_START')])
+
+    def test_diary_v3_short_wording_same_reading(self):
+        """/diary-v3 = /diary-v2 with short wording for keepers: the same states, groups, codes and
+        numbers for the same inputs; only the words differ (AI stays marked as AI, an unchecked photo
+        says nothing about a human check, no larva detection wording)."""
+        import subprocess
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('node is not installed')
+        script = ('Promise.all([import(process.argv[1]),import(process.argv[2])]).then(ms=>{const out=ms.map(m=>{'
+                  'const V=s=>({class_name:"VISIBLE_LARVA",score:s}),N=s=>({class_name:"NO_VISIBLE_LARVA",score:s});'
+                  'const ai=[V(98),N(98),null,V(120),{class_name:"X",score:5},V(79)].map(a=>m.aiView(a));'
+                  'const labels={h:{label:"larva_visible"},b:{label:"background"}};'
+                  'const hv=["h","b","u"].map(id=>m.humanView({action_id:id},labels));'
+                  'const P=(id,seq,t,a)=>({action_id:id,run:"r",candidate_seq:seq,ms:t,ai:a,pose:"TOP",url:"/"+id});'
+                  'const g=m.highlightGroups([P("h",1,10,N(90)),P("a",2,20,V(98)),P("o",3,30,N(99))],labels,6);'
+                  'const ph=(id,pose,a)=>({kind:"PHOTO",pose,action_id:id,photo:{action_id:id,pose,ai:a}});'
+                  'const T=s=>"2026-11-23T20:38:"+String(s).padStart(2,"0")+"+00:00";'
+                  'const entry={arm:[{kind:"CAPTURE_BEGIN",time_pc:T(2),action_id:"t",pose:"TOP"},{kind:"CAPTURE_BEGIN",time_pc:T(4),action_id:"b",pose:"BACK"},{kind:"PARK_BEGIN",time_pc:T(6),pose:"FRONT"}]};'
+                  'const e=m.episodeSteps({run:"r",seq:1,steps:[ph("t","TOP",N(94)),ph("b","BACK",V(98))]},entry,null);'
+                  'const sc=m.signalScores({by:["FOREST"],forest_p:0.597,ratio:2.7,b2_score:5},{forest:{threshold:0.5781},ratio:{threshold:3},b2:{threshold:4}});'
+                  'return {same:{ai:ai.map(v=>[v.state,v.score??null,!!v.candidate]),hv:hv.map(v=>v.state),g:[g.human,g.ai,g.other].map(x=>x.map(p=>p.action_id)),'
+                  'e:[e.end.code,e.after.code,e.after.pose],sc:sc.map(x=>[x.key,x.value,x.threshold,x.triggered,x.pct,x.thrPct])},'
+                  'words:{ai:ai.map(v=>v.text),hv:hv.map(v=>v.text),end:e.end.text,after:e.after.text,sc:sc.map(x=>x.name+" "+x.text),by:m.triggerText(["FOREST","RATIO_3","B2"])}}});'
+                  'console.log(JSON.stringify(out))})')
+        mods = [(ROOT / f'host/web/{d}/text.js').as_uri() for d in ('diary_v2', 'diary_v3')]
+        result = subprocess.run([node, '-e', script, *mods], capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(result.returncode, 0, result.stderr[:600])
+        v2, v3 = json.loads(result.stdout)
+        self.assertEqual(v2['same'], v3['same'])  # the same reading, only the words differ
+        w = v3['words']
+        self.assertEqual(w['ai'], ['AI 写っている 98', 'AI 写っていない 98', 'AI 判定なし', 'AI 判定なし', 'AI 判定なし', 'AI 写っている 79'])
+        self.assertEqual(w['hv'], ['人が確認：写っている', '人が確認：写っていない', ''])  # unchecked: nothing said
+        self.assertEqual([w['end'], w['after']], ['写っていたので終了', 'カメラは前へ戻る'])
+        self.assertEqual(w['sc'], ['振動AI 0.60', '揺れの大きさ 2.7 倍', '細かい振動 5.0'])
+        self.assertEqual(w['by'], '振動AI・揺れの大きさ・細かい振動')
+        page = Path(__file__).with_name('diary_v3.html').read_text(encoding='utf-8')
+        files = [page] + [(ROOT / f'host/web/diary_v3/{f}').read_text(encoding='utf-8') for f in ('main.js', 'text.js')]
+        for text in files:
+            for word in ('検出', '幼虫が動', '異常なし'):
+                self.assertNotIn(word, text)
+
+    def test_diary_v4_sequences_check_status_and_summary(self):
+        """/diary-v4 (v4 brief 6-7, T04/T06/T09-T14): the consecutive observation is derived from the
+        records only: an AI-visible stop with the arm staying, then re-takes from that view for
+        LARVA_LAST_SEEN_HERE; motion between captures from the actuation log ('unknown' without it,
+        'moved' when a move began between); a park ends the card and the next signal is the
+        re-exploration; a signal without a capture is not a re-take; an episode that took every view
+        is not an anchor unless it stopped on AI; the check status keeps unchecked, partial, all, no
+        visible, no photos and 'could not read' apart."""
+        import subprocess
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('node is not installed')
+        module = (ROOT / 'host/web/diary_v4/text.js').as_uri()
+        script = ('import(process.argv[1]).then(m=>{'
+                  'const V=s=>({class_name:"VISIBLE_LARVA",score:s}),N=s=>({class_name:"NO_VISIBLE_LARVA",score:s});'
+                  'const T=s=>"2026-11-23T20:"+String(38+Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0")+"+00:00";'
+                  'const ph=(id,pose,a,r)=>({kind:"PHOTO",pose,action_id:id,reasons:r||[],photo:{action_id:id,pose,ai:a}});'
+                  'const A=(kind,s,id,pose)=>({kind,time_pc:T(s),action_id:id,pose});'
+                  'const mk=(arm)=>{const e={arm};const S=(seq,t,steps)=>({run:"r",seq,t,entry:e,forwarded:true,steps});'
+                  'return [S(3,1,[ph("t3","TOP",N(94)),ph("b3","BACK",V(98))]),S(4,2,[ph("b4","BACK",V(99),["LARVA_LAST_SEEN_HERE"])]),'
+                  'S(45,3,[{kind:"WAIT",reasons:["SELF_ACTUATION_RECENT"]}]),'
+                  'S(5,4,[ph("b5","BACK",V(98),["LARVA_LAST_SEEN_HERE"])]),S(6,5,[ph("b6","BACK",V(98),["LARVA_LAST_SEEN_HERE"])]),'
+                  'S(7,6,[ph("f7","FRONT",N(90)),ph("t7","TOP",N(90)),ph("k7","BACK",N(90)),{kind:"END",reasons:["EPISODE_BUDGET_EXHAUSTED"]}])]};'
+                  'const full=[A("MOVE_BEGIN",1,"t3","TOP"),A("CAPTURE_BEGIN",2,"t3","TOP"),A("MOVE_BEGIN",3,"b3","BACK"),A("CAPTURE_BEGIN",4,"b3","BACK"),'
+                  'A("CAPTURE_BEGIN",30,"b4","BACK"),A("CAPTURE_BEGIN",40,"b5","BACK"),A("CAPTURE_BEGIN",60,"b6","BACK"),A("PARK_BEGIN",62,undefined,"FRONT"),'
+                  'A("CAPTURE_BEGIN",80,"f7","FRONT"),A("MOVE_BEGIN",85,"t7","TOP"),A("CAPTURE_BEGIN",87,"t7","TOP"),A("MOVE_BEGIN",90,"k7","BACK"),A("CAPTURE_BEGIN",92,"k7","BACK"),A("PARK_BEGIN",95,undefined,"FRONT")];'
+                  # a move between b4 and b5 (both at BACK): the re-take is "moved", never "none"
+                  'const moved=full.slice(0,5).concat([A("MOVE_BEGIN",35,"x","FRONT"),A("MOVE_BEGIN",37,"y","BACK")],full.slice(5));'
+                  'const show=q=>[q.direction,q.anchorSeq,q.observations.map(o=>o.seq+":"+(o.motion||"-")).join(" "),q.retakes,q.end,q.next?q.next.seq:null,q.skipped.map(x=>x.seq)];'
+                  'const sig=mk(full);const qs=m.observationSequences(sig);'
+                  'const qm=m.observationSequences(mk(moved)),qn=m.observationSequences(mk([])),qu=m.observationSequences(mk(full.slice(0,5)));'
+                  'const sum=[m.actionSummary(sig[0],qs[0],sig[1]),m.actionSummary(sig[1],qs[0],sig[2]),m.actionSummary(sig[5],null,null)];'
+                  'const P=(id,l)=>({action_id:id});const ph5=["a","b","c","d","e"].map(P);'
+                  'const st=[m.checkStatus(ph5,{},null),m.checkStatus(ph5,{a:{label:"larva_visible"},b:{label:"background"}},null),'
+                  'm.checkStatus(ph5,{a:{label:"background"},b:{label:"background"}},null),'
+                  'm.checkStatus(ph5,Object.fromEntries(["a","b","c","d","e"].map(k=>[k,{label:"background"}])),null),'
+                  'm.checkStatus([],{},null),m.checkStatus(ph5,{a:{label:"larva_visible"}},"timeout")].map(x=>[x.state,x.text,x.sub]);'
+                  'const hrs=[m.recordedHours([],0),m.recordedHours([[3600e3*2.5,3600e3*5.2]],0)];'
+                  'console.log(JSON.stringify({qs:qs.map(show),qm:qm.map(show),qn:qn.map(show),qu:qu.map(show),sum,st,hrs}))})')
+        result = subprocess.run([node, '-e', script, module], capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(result.returncode, 0, result.stderr[:800])
+        out = json.loads(result.stdout)
+        # #3 stops on AI at BACK and stays; #4-#6 re-take BACK with no move; the WAIT signal is kept apart; park after #6; #7 re-explores
+        self.assertEqual(out['qs'], [['BACK', 3, '3:- 4:none 5:none 6:none', 3, 'PARK', 7, [45]]])
+        self.assertEqual(out['qm'][0][2], '3:- 4:none 5:moved 6:none')  # a move between captures is never "none"
+        self.assertEqual(out['qn'], [])  # no arm log: the wait is not known, so no card
+        self.assertEqual(out['qu'][0][2:5], ['3:- 4:none 5:unknown', 2, 'UNKNOWN'])  # the log stops: unknown, the card ends
+        self.assertEqual(out['sum'], ['2方向を撮影し、後ろで待機。続く3回の合図で同じ方向を再撮影しました。',
+                                      '後ろで待機し、同じ方向から再撮影しました（1回目）。', '3方向を撮影し、カメラは前へ戻りました。'])
+        self.assertEqual(out['st'], [['UNCHECKED', '未確認', '5枚とも未確認'], ['PARTIAL', '2/5枚 確認済み', 'うち可視 1枚'],
+                                     ['NONE_VISIBLE', '確認済み 2枚・可視 0枚', '5枚中'], ['ALL', '5/5枚 確認済み', '可視 0枚'],
+                                     ['NO_PHOTOS', '写真なし', None], ['ERROR', '確認状況を取得できません', None]])
+        self.assertEqual(out['hrs'], [[0, 24], [2, 6]])
+
+    def test_diary_v4_reads_the_days_like_v3(self):
+        """/diary-v4 keeps the v3 reading (T01-T03, T18, T21): the same days, counts, time line and
+        highlight groups for the same entries; the v4 functions only add to it."""
+        import subprocess
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('node is not installed')
+        script = ('Promise.all([import(process.argv[1]),import(process.argv[2])]).then(ms=>{const out=ms.map(m=>{'
+                  'const ph=(id,t,seq,ai)=>({action_id:id,url:"/"+id,pose:"TOP",candidate_seq:seq,time_pc:t,ai});'
+                  'const e={run:"r1",started_at_pc:"2026-11-23T14:50:00+00:00",duration_s:1200,candidates:2,candidate_offsets_s:[60,900],'
+                  'signals:[{seq:1,t_s:60,by:["B2"]},{seq:2,t_s:900,by:["FOREST"]}],'
+                  'photos:[ph("a","2026-11-23T14:51:05+00:00",1,{class_name:"VISIBLE_LARVA",score:95}),ph("b","2026-11-23T15:00:30+00:00",2,null),ph("a","2026-11-23T14:51:05+00:00",1,null)]};'
+                  'const days=m.buildDays([e]);const r={};for(const [k,d] of days){const tl=m.dayTimeline(d);'
+                  'r[k]=[d.signals.length,d.photos.map(p=>p.action_id),d.measuredMs,m.hourly(d).map(b=>b.signals).join(""),tl.signals.length,JSON.stringify(m.photoCounts(d.photos,{}))]}'
+                  'return r});console.log(JSON.stringify(out))})')
+        mods = [(ROOT / f'host/web/{d}/text.js').as_uri() for d in ('diary_v3', 'diary_v4', 'diary_v5', 'diary_v6', 'diary_v7')]
+        script = script.replace('Promise.all([import(process.argv[1]),import(process.argv[2])])', 'Promise.all([1,2,3,4,5].map(i=>import(process.argv[i])))')
+        result = subprocess.run([node, '-e', script, *mods], capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(result.returncode, 0, result.stderr[:600])
+        v3, v4, v5, v6, v7 = json.loads(result.stdout)
+        self.assertEqual(v3, v4)
+        self.assertEqual(v4, v5)  # v5 too (V501/V508)
+        self.assertEqual(v5, v6)  # v6 adds the hour overview only
+        self.assertEqual(v6, v7)  # v7: the same days and counts (only the end wording changes)
+        self.assertEqual(sorted(v4), ['2026-11-23', '2026-11-24'])
+
+    def test_diary_v5_photo_summary_and_sequence_stats(self):
+        """/diary-v5 (v5 brief 4.2, 6; V502/V503/V507/V511/V513/V514): the AI "写っている" count is the
+        winning class over the day's unique photos (any score; >= 80 counted apart), a missing or invalid
+        AI output is unknown (never not-visible) and the three add up to the total; human counts are null
+        when the labels could not be read; a card's stats: photos vs re-takes, the time between the first
+        and the last photo, and the camera position held / moved / unknown from the gaps."""
+        import subprocess
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('node is not installed')
+        module = (ROOT / 'host/web/diary_v5/text.js').as_uri()
+        script = ('import(process.argv[1]).then(m=>{'
+                  'const V=s=>({class_name:"VISIBLE_LARVA",score:s}),N=s=>({class_name:"NO_VISIBLE_LARVA",score:s});'
+                  'const P=(id,ai)=>({action_id:id,ai});'
+                  'const ph=[P("a",V(98)),P("b",V(60)),P("c",N(99)),P("d",null),P("e",V(140)),P("f",V(0))];'
+                  'const labels={c:{label:"larva_visible"},a:{label:"background"}};'
+                  'const s=m.dailyPhotoSummary(ph,labels,null,16),x=m.dailyPhotoSummary(ph,labels,"timeout",2),z=m.dailyPhotoSummary([],{},null,0);'
+                  'const O=(seq,ms,motion)=>({seq,motion,photo:{ms,timeKnown:true}});'
+                  'const q=g=>({observations:[O(3,0,null),O(4,31e3,g[0]),O(5,41e3,g[1]),O(6,64239,g[2])]});'
+                  'const st=[q(["none","none","none"]),q(["none","moved","none"]),q(["none","unknown","none"]),q(["unknown","moved","none"])].map(m.sequenceStats);'
+                  'const nt={observations:[{seq:1,photo:{ms:0,timeKnown:false}},{seq:2,motion:"none",photo:{ms:5,timeKnown:true}}]};'
+                  'console.log(JSON.stringify({s,x,z,st:st.map(t=>[t.photos,t.retakes,t.elapsedMs,t.hold]),nt:m.sequenceStats(nt).elapsedMs}))})')
+        result = subprocess.run([node, '-e', script, module], capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(result.returncode, 0, result.stderr[:800])
+        out = json.loads(result.stdout)
+        s = out['s']
+        self.assertEqual([s['totalPhotos'], s['aiVisible'], s['aiVisible80'], s['aiNonVisible'], s['aiUnknown']], [6, 3, 1, 1, 2])  # 98, 60, 0 visible; 140 out of range: unknown
+        self.assertEqual(s['aiVisible'] + s['aiNonVisible'] + s['aiUnknown'], s['totalPhotos'])
+        self.assertEqual([s['humanVisible'], s['humanReviewed'], s['humanStatus'], s['sequenceCount']], [1, 2, 'available', 16])  # AI not visible + human visible stays human visible
+        self.assertEqual([out['x']['humanVisible'], out['x']['humanReviewed'], out['x']['humanStatus']], [None, None, 'unavailable'])  # not 0
+        self.assertEqual([out['z']['totalPhotos'], out['z']['aiVisible']], [0, 0])
+        self.assertEqual(out['st'], [[4, 3, 64239, 'held'], [4, 3, 64239, 'moved'], [4, 3, 64239, 'unknown'], [4, 3, 64239, 'moved']])
+        self.assertIsNone(out['nt'])  # a photo without its capture time: no interval
+
+    def test_diary_v7_end_wording_composition_and_sequence_anchor(self):
+        """/diary-v7 (v7 brief 9, T02/T04/T15/T16): the end of an episode follows the firmware order — the
+        capture budget is checked before the AI stop, and the AI stop leaves no reason record — so "AI判定で撮影
+        終了" only when the last photo is a visible candidate (>= 80) before the budget; three views taken is
+        "3方向を撮影して終了" even when the third photo is visible; a visible photo below 80 does not stop. The
+        photo composition counts the winning class (any score), the other photos (not visible + no AI output),
+        and has no percentage without photos. A consecutive observation is still anchored on the last photo
+        being a visible candidate with the arm staying (a three-view episode can anchor one)."""
+        import subprocess
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('node is not installed')
+        module = (ROOT / 'host/web/diary_v7/text.js').as_uri()
+        script = ('import(process.argv[1]).then(m=>{'
+                  'const V=s=>({class_name:"VISIBLE_LARVA",score:s}),N=s=>({class_name:"NO_VISIBLE_LARVA",score:s});'
+                  'const ph=(id,pose,a,r)=>({kind:"PHOTO",pose,action_id:id,reasons:r||[],photo:{action_id:id,pose,ai:a,ms:0}});'
+                  'const S=(seq,steps)=>({run:"r",seq,t:seq,entry:{arm:[]},forwarded:true,steps});'
+                  'const ends=[S(1,[ph("a","TOP",N(90)),ph("b","BACK",V(98))]),'                       # stopped on the AI
+                  'S(2,[ph("c","BACK",N(96)),ph("d","FRONT",N(91)),ph("e","TOP",V(99))]),'             # third view visible: budget
+                  'S(3,[ph("f","BACK",N(96)),ph("g","FRONT",V(75)),ph("h","TOP",N(79))]),'             # 02:51 case: 75 does not stop
+                  'S(4,[ph("i","BACK",N(96)),ph("j","FRONT",V(75))]),'                                 # below 80, budget left: not an AI stop
+                  'S(5,[ph("k","TOP",V(99)),{kind:"END",reasons:["EPISODE_BUDGET_EXHAUSTED"]}])'          # the log says budget
+                  '].map(x=>m.episodeSteps(x,x.entry,null).end);'
+                  'const T=s=>"2026-11-23T20:38:"+String(s).padStart(2,"0")+"+00:00",A=(kind,s,id,pose)=>({kind,time_pc:T(s),action_id:id,pose});'
+                  'const e={arm:[A("CAPTURE_BEGIN",1,"c","BACK"),A("MOVE_BEGIN",2,"d","FRONT"),A("CAPTURE_BEGIN",3,"d","FRONT"),A("MOVE_BEGIN",4,"e","TOP"),A("CAPTURE_BEGIN",5,"e","TOP"),A("CAPTURE_BEGIN",30,"x","TOP")]};'
+                  'const sq=[{run:"r",seq:1,t:1,entry:e,forwarded:true,steps:[ph("c","BACK",N(96)),ph("d","FRONT",N(91)),ph("e","TOP",V(99))]},'
+                  '{run:"r",seq:2,t:2,entry:e,forwarded:true,steps:[ph("x","TOP",V(97),["LARVA_LAST_SEEN_HERE"])]}];'
+                  'const q=m.observationSequences(sq);'
+                  'const P=a=>({ai:a});'
+                  'const comp=[m.photoComposition([P(V(98)),P(V(60)),P(N(99)),P(null)]),m.photoComposition([])];'
+                  'const tip=m.sequenceTip({direction:"FRONT"},{photos:4,retakes:3,hold:"held",elapsedMs:62259});'
+                  'console.log(JSON.stringify({ends:ends.map(x=>[x.code,x.text]),q:q.map(x=>[x.direction,x.anchorSeq,x.retakes]),comp,tip}))})')
+        result = subprocess.run([node, '-e', script, module], capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(result.returncode, 0, result.stderr[:800])
+        out = json.loads(result.stdout)
+        self.assertEqual(out['ends'], [['AI_VISIBLE', 'AI判定で撮影終了'], ['BUDGET', '3方向を撮影して終了'], ['BUDGET', '3方向を撮影して終了'],
+                                       ['ENDED', '終了'], ['BUDGET', '撮影の上限で終了']])
+        self.assertEqual(out['q'], [['TOP', 1, 1]])  # a three-view episode ending on a visible photo with the arm staying anchors
+        self.assertEqual(out['comp'], [dict(total=4, visible=2, other=2, unknown=1, pct=50), dict(total=0, visible=0, other=0, unknown=0, pct=None)])
+        self.assertEqual(out['tip'], '前から4枚、同じ方向で移動せずに再撮影3回（1分2秒）')
+
     def test_page_modules_parse_and_every_import_is_exported(self):
         """ES modules under host/web (all pages): syntax, each named import exists in its module
         (a missing export stops the whole page with nothing but a console error), and no
@@ -850,6 +1280,12 @@ class PageScriptTest(unittest.TestCase):
                  Path(__file__).with_name('demo.html'): ('demo/main', None),
                  Path(__file__).with_name('demo_prev.html'): ('demo_prev/main', None),  # comparison snapshot
                  Path(__file__).with_name('diary.html'): ('diary/main', None),
+                 Path(__file__).with_name('diary_v2.html'): ('diary_v2/main', None),  # v1 kept for comparison
+                 Path(__file__).with_name('diary_v3.html'): ('diary_v3/main', None),  # v2 kept for comparison
+                 Path(__file__).with_name('diary_v4.html'): ('diary_v4/main', None),  # v3 kept for comparison
+                 Path(__file__).with_name('diary_v5.html'): ('diary_v5/main', None),  # v4 kept for comparison
+                 Path(__file__).with_name('diary_v6.html'): ('diary_v6/main', None),  # v5 kept for comparison
+                 Path(__file__).with_name('diary_v7.html'): ('diary_v7/main', None),  # v6 kept for comparison
                  ROOT / 'host' / 'vision_capture' / 'index.html': ('notes/main', '__BLL_TOKEN__')}
         for file, (main, token) in pages.items():
             page = file.read_text(encoding='utf-8')

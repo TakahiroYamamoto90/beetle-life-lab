@@ -3,6 +3,7 @@
 import {lightbox} from '../common/lightbox.js';
 import {orient} from '../common/orient.js';
 import {HUMAN_LABEL, POSE_JA, duration, entrySentence, groupByDay, labelCounts, timeOfDay, totals} from './text.js';
+import {observationModeKey, observationModeText} from '../common/observation_mode.js';
 
 const $ = id => document.getElementById(id);
 const S = {data: null, labels: {}, cases: {}, shownDays: 7};
@@ -34,6 +35,7 @@ function entryCard(e) {
   const body = el('div');
   body.append(el('div', 'text', entrySentence(e, S.labels)));
   const conds = el('div', 'conds');
+  conds.append(el('span', `observation-mode-badge mode-${observationModeKey(e.observation_mode)}`, `観察の方式：${observationModeText(e.observation_mode)}`));
   if (e.illumination) conds.append(withIcon('span', 'chip', 'light_mode', e.illumination));
   if (e.note) conds.append(withIcon('span', 'chip', 'edit_note', e.note));
   if (e.video) conds.append(withIcon('span', 'chip', 'videocam', '動画あり'));

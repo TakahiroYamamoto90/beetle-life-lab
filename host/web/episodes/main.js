@@ -5,6 +5,7 @@ import {closePlayer} from './player.js';
 import {installTrash, renderDeleteScope, renderTrash} from './trash.js';
 import {$, S, clock, el, getJSON, localTime} from './util.js';
 import {statusPrefix} from '../common/review_status.js';
+import {observationModeKey, observationModeText} from '../common/observation_mode.js';
 
 // ---- page ----
 function render(){const d=S.data,list=$('episodes');closePlayer();list.replaceChildren();
@@ -12,10 +13,11 @@ function render(){const d=S.data,list=$('episodes');closePlayer();list.replaceCh
  $('headline').textContent=!s.candidates?'この記録の間、気になる揺れはありませんでした（静か）':
   `気になる揺れが ${s.candidates} 回ありました。幼虫かどうかは、わかりません。`+(s.answered?`（${s.answered} 回は答え合わせ済み）`:'');
  $('facts').replaceChildren();for(const [n,label] of [[s.candidates,'気になる揺れ'],[s.captures,'撮った写真'],[s.waits,'撮らずに待った'],[s.answered,'答え合わせ済み'],[d.low_activity?.spans??'—','低周波の活動らしさ（参考）']]){const f=el('div','fact');f.append(el('b',null,String(n)),el('span',null,label));$('facts').append(f)}
+ const mb=$('observationModeBadge');mb.textContent=`観察の方式：${observationModeText(d.observation_mode)}`;mb.className=`observation-mode-badge mode-${observationModeKey(d.observation_mode)}`;
  $('runInfo').textContent=`${localTime(d.started_at_pc)} から ${clock(d.duration_s)}`+(d.case_id?` ・ ケース ${d.case_id}`:'')+(d.note?` ・ ${d.note}`:'')+(d.video.available?' ・ 動画あり':'');
  if(!d.episodes.length){list.append(el('div','empty','このあいだ、振動センサーは「気になる揺れ」を見つけませんでした。'+(d.low_activity?.spans?`ただし、低周波の活動らしさ（PC参考・暫定）は ${d.low_activity.spans} 回・計 ${Math.round(d.low_activity.active_s)} 秒ありました（振り返り画面の青緑の帯）。`:'')));return}
  d.episodes.forEach((ep,i)=>list.append(card(ep,i)))}
-async function openRun(run,seq){S.run=run;renderDeleteScope(run);$('error').textContent='';$('toReview').href=`/review?run=${encodeURIComponent(run)}`;try{history.replaceState(null,'',`?run=${run}`+(seq!=null?`&seq=${seq}`:''))}catch(_){}
+async function openRun(run,seq){S.run=run;renderDeleteScope(run);$('error').textContent='';$('observationModeBadge').textContent='観察の方式：記録を読み込み中…';$('observationModeBadge').className='observation-mode-badge mode-unknown';$('toReview').href=`/review?run=${encodeURIComponent(run)}`;try{history.replaceState(null,'',`?run=${run}`+(seq!=null?`&seq=${seq}`:''))}catch(_){}
  try{S.data=await getJSON(`/api/review/episodes?run=${encodeURIComponent(run)}`);render();focusEpisode(seq)}catch(e){$('error').textContent='読み込めません: '+e.message}}
 // ?seq=N (from the demo page): the card of that candidate is scrolled into view and outlined.
 function focusEpisode(seq){if(seq==null)return;const c=document.querySelector(`article.ep[data-seq="${CSS.escape(String(seq))}"]`);if(!c)return;

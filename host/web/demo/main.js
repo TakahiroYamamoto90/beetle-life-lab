@@ -12,6 +12,7 @@ import {FLOW_NODES, FLOW_TEXT, buildFlow, flowPath, flowTimes, paintFlow} from '
 import {buildHistory, codesOf, renderMemory, stateAt} from './memory.js';
 import {orient} from '../common/orient.js';
 import {statusPrefix} from '../common/review_status.js';
+import {observationModeKey, observationModeText} from '../common/observation_mode.js';
 import {POSE_ICON, POSE_JA, RESULT_ICON, STEPS, aiOf, aiText, buildTimeline, doneStages, episodeVerdict, clueText, episodeLabel, markAt, triggerOf, resultText, stagesOf, staysPut, techText, whyText} from './timeline.js';
 
 const $ = id => document.getElementById(id);
@@ -198,12 +199,13 @@ function paintShots(done, mark) {
   }));
 }
 
-// ---- spotlight (directive UI-04): enlarge the photo on the right for a few seconds after a capture
-// whose photo shows the larva (image AI reference or a human label). Display only; times stay the log's.
-const SPOT_S = 4;
+// ---- spotlight (directive UI-04): enlarge the photo on the right for a few real-time seconds after a capture
+// whose photo shows the larva (image AI reference or a human label). Scale log-time duration with playback rate.
+const SPOT_REALTIME_S = 4;
 function spotlight(t) {
   const marks = S.mode === 'replay' ? (S.marks || []) : [];
-  const m = marks.filter(x => x.kind === 'RESULT' && x.t <= t && t - x.t < SPOT_S).pop();
+  const spotlightLogSeconds = SPOT_REALTIME_S * (+$('speed').value || 1);
+  const m = marks.filter(x => x.kind === 'RESULT' && x.t <= t && t - x.t < spotlightLogSeconds).pop();
   // proposal A: around a decision (②③) the graph panel shows the memory for a few seconds;
   // a newer decision takes over from the photo spotlight of the capture before it
   const d = marks.filter(x => (x.kind === 'DECIDE' || x.kind === 'WAIT') && x.t <= t && t - x.t < MEM_S).pop();
@@ -483,10 +485,16 @@ function chooseClock() {
   if (v?.available && !S.useVideo && S.ready) $('noVideo').hidden = false, $('noVideo').textContent = 'この場面は動画の録画範囲外です';
 }
 // 0.18.1: the observation mode the run asked the MCU for (follow / explore)
-function modeText(o) { return o?.effective ? ` ・ 観察の方式：${{follow: '追従（見えた方向をもう一度見る）', hold: '追従・その場で待つ（見えた方向でアームを止める）', explore: '探索（しばらく見ていない方向から）'}[o.effective] || o.effective}` : ''; }
+function modeText(o) { return ` ・ 観察の方式：${observationModeText(o)}`; }
+function setObservationModeBadge(mode) {
+  const badge = $('observationModeBadge');
+  badge.textContent = `観察の方式：${observationModeText(mode)}`;
+  badge.className = `observation-mode-badge mode-${observationModeKey(mode)}`;
+}
 function replayFooter() {
   const d = S.data, v = S.ov?.video, sync = !v?.available ? '動画なし（記録の時刻で再生）' :
     v.offset_source === 'SAVED_REVIEW' ? '動画との時刻合わせ：振り返り画面で確認済み' : '動画との時刻合わせ：PCの受信時刻からの推定（数秒ずれることがあります）';
+  setObservationModeBadge(S.ov?.observation_mode);
   const est = (S.ep?.steps || []).some(s => s.time_basis === 'ESTIMATED_EVEN_SPACING') ? ' ・ 撮影時刻は古い記録のため均等割りの推定' : '';
   $('foot').textContent = `保存した実際の記録の再生（LIVEではありません）${S.whole ? ' ・ 記録全体を通しで再生（場面は時刻に合わせて自動で切り替え）' : ''} ・ ${sync}${est} ・ 工程の切り替わりは記録時刻からの目安 ・ 判断はルールベース（学習済みAIではありません） ・ ` +
     `幼虫の判定は画像AI（Vision V2 上の分類モデル）の出力、確度はモデルのスコア${modeText(S.ov?.observation_mode)} ・ 記録 ${jst(0).replace('（推定）', '')}から ${clock(d.duration_s)}` + (d.case_id ? ` ・ ケース ${d.case_id}` : '');
@@ -617,9 +625,10 @@ function paintLive(s) {
   drawWave(t, s.running || f.length ? src : null, 10, 1);
 }
 function liveFooter(s) {
+  setObservationModeBadge(s.observation_mode);
   const tag = s.origin === 'SYNTHETIC' ? 'MOCK（合成波形）の取得です。測定データではありません' : s.running ? 'いま動いている取得を表示' : '取得は停止中';
   $('foot').textContent = `LIVE：このPCのカメラ映像と、ブリッジの現在の状態をそのまま表示 ・ ${tag} ・ ` +
-    `複数の方向を撮るときは、各方向の結果が1回の観察の終わりにまとめて届きます ・ 判断はルールベース（学習済みAIではありません） ・ 幼虫の判定は画像AI（Vision V2 上の分類モデル）の出力` +
+    `観察の方式：${observationModeText(s.observation_mode)} ・ 複数の方向を撮るときは、各方向の結果が1回の観察の終わりにまとめて届きます ・ 判断はルールベース（学習済みAIではありません） ・ 幼虫の判定は画像AI（Vision V2 上の分類モデル）の出力` +
     (s.case_id ? ` ・ ケース ${s.case_id}` : '');
 }
 

@@ -241,7 +241,17 @@ def export(port,raw=None):
     return state,events,mirror
 
 
-BACKUP_BYTES=0x180000  # read_flash 0x670000 0x180000 (the whole LittleFS partition)
+BACKUP_PARTITIONS={
+    'xiao-':(0x670000,0x180000),  # LittleFS
+    'nano-':(0x610000,0x960000),  # FFAT
+}
+
+
+def backup_partition(device_id):
+    """Return (read_flash address, byte count) for a supported Evidence device."""
+    for prefix,partition in BACKUP_PARTITIONS.items():
+        if isinstance(device_id,str) and device_id.startswith(prefix):return partition
+    raise ValueError(f'Unsupported Evidence device ID for rotation: {device_id!r}')
 
 
 def rotate(port,lines):
@@ -276,12 +286,11 @@ def main():
     ap.add_argument('--output',type=Path,default=Path('captures/evidence'))
     ap.add_argument('--init-empty',action='store_true',help='Explicit initialization, refused unless expected FS partition is entirely erased')
     ap.add_argument('--rotate',action='store_true',
-        help='After saving and re-reading a verified export, ask the XIAO to empty its log (it restarts). Needs --flash-backup')
-    ap.add_argument('--flash-backup',type=Path,help='read_flash 0x670000 0x180000 image taken before --rotate')
+        help='After saving and re-reading a verified export, ask the board to empty its log (it restarts). Needs --flash-backup')
+    ap.add_argument('--flash-backup',type=Path,help='full device data partition read_flash image taken before --rotate')
     args=ap.parse_args()
-    if args.rotate and (args.init_empty or not args.flash_backup or not args.flash_backup.is_file()
-                        or args.flash_backup.stat().st_size!=BACKUP_BYTES):
-        ap.error('--rotate needs --flash-backup with a 1,572,864-byte read_flash image of the partition')
+    if args.rotate and (args.init_empty or not args.flash_backup or not args.flash_backup.is_file()):
+        ap.error('--rotate needs --flash-backup with a full data-partition read_flash image')
     import serial
     with serial.Serial(port=None,baudrate=115200,timeout=.25,write_timeout=3) as port:
         port.dtr=True;port.rts=False;port.port=args.port;port.open();port.reset_input_buffer()
@@ -292,6 +301,11 @@ def main():
             else:raise TimeoutError('Initialization response not received')
         lines=[]
         state,events,mirror=export(port,lines)
+        if args.rotate:
+            _,expected_bytes=backup_partition(state.get('device_id'))
+            if args.flash_backup.stat().st_size!=expected_bytes:
+                raise ValueError(f"Flash backup size mismatch for {state.get('device_id')}: "
+                                 f"expected {expected_bytes} bytes, got {args.flash_backup.stat().st_size}")
         count,size,sha=log_digest(lines)
         args.output.mkdir(parents=True,exist_ok=True)
         stem='evidence-'+uuid.uuid4().hex

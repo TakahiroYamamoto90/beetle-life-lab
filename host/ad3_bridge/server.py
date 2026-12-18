@@ -84,15 +84,16 @@ def handler_for(manager, token, review=None, collection=None):
             if not self.local():
                 return self.send(403, {'error': 'Local host required'})
             route = urlsplit(self.path).path
-            if route in ('/', '/review', '/episodes', '/demo', '/demo-prev', '/diary'):
+            if route in ('/', '/review', '/episodes', '/demo', '/demo-prev', '/diary', '/diary-v2', '/diary-v3', '/diary-v4', '/diary-v5', '/diary-v6', '/diary-v7'):
                 page = Path(__file__).with_name({'/': 'index.html', '/review': 'review.html', '/episodes': 'episodes.html',
                                                  '/demo': 'demo.html', '/demo-prev': 'demo_prev.html',  # comparison snapshot
-                                                 '/diary': 'diary.html'}[route]).read_text(encoding='utf-8')
+                                                 '/diary': 'diary.html',
+                                                 '/diary-v2': 'diary_v2.html', '/diary-v3': 'diary_v3.html', '/diary-v4': 'diary_v4.html', '/diary-v5': 'diary_v5.html', '/diary-v6': 'diary_v6.html', '/diary-v7': 'diary_v7.html'}[route]).read_text(encoding='utf-8')  # v1 kept for comparison
                 return self.send(200, page.replace('__TOKEN__', token).encode(), 'text/html; charset=utf-8')
             if route in ('/evidence_groups.js', '/observation_view.js'):
                 return self.send(200, Path(__file__).with_name(route[1:]).read_bytes(),
                                  'application/javascript; charset=utf-8')
-            static = re.fullmatch(r'/static/((?:common|review|live|episodes|demo|demo_prev|diary)/[a-z_]+\.js|(?:review|live|episodes|demo|demo_prev|diary)\.css)', route)
+            static = re.fullmatch(r'/static/((?:common|review|live|episodes|demo|demo_prev|diary|diary_v2|diary_v3|diary_v4|diary_v5|diary_v6|diary_v7)/[a-z_]+\.js|(?:review|live|episodes|demo|demo_prev|diary|diary_v2|diary_v3|diary_v4|diary_v5|diary_v6|diary_v7)\.css)', route)
             if static:
                 # Page modules (ES modules) and styles; a fixed pattern, so no path escapes the folder.
                 path = Path(__file__).resolve().parents[1] / 'web' / static[1]  # host/web, shared with 観察ノート
@@ -120,7 +121,10 @@ def handler_for(manager, token, review=None, collection=None):
                     if route == '/api/review/overview':
                         return self.send(200, review.overview(query.get('run')))
                     if route == '/api/review/wave':
-                        return self.send(200, review.wave(query.get('run'), query.get('t0', 'x'), query.get('t1', 'x')))
+                        return self.send(200, review.wave(query.get('run'), query.get('t0', 'x'), query.get('t1', 'x'),
+                                                          query.get('points')))
+                    if route == '/api/review/windows':  # 観察日記 v6 hour overview (read-only)
+                        return self.send(200, review.windows(query.get('run'), query.get('step')))
                     if route == '/api/review/frame':
                         return self.send(200, review.frame(query.get('run'), query.get('v', 'x'), query.get('w', 480)),
                                          'image/jpeg')

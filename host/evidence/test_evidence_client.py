@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'scripts'))
-from evidence_client import export,log_digest,reduce_events,rotate,saved_matches,validate_event
+from evidence_client import backup_partition,export,log_digest,reduce_events,rotate,saved_matches,validate_event
 
 
 def event(seq=1,boot='a'*32,kind='BOOT'):
@@ -37,6 +37,12 @@ class FakePort:
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_flash_backup_partition_is_selected_by_device_identity(self):
+        self.assertEqual(backup_partition('nano-0123456789ab'),(0x610000,0x960000))
+        self.assertEqual(backup_partition('xiao-0123456789ab'),(0x670000,0x180000))
+        with self.assertRaisesRegex(ValueError,'Unsupported Evidence device ID'):
+            backup_partition('uno-0123456789ab')
+
     def test_nano_esp32_device_ids_are_accepted_and_others_rejected(self):
         # 0.16.0: the Arduino Nano ESP32 build writes nano-<mac> (2026-11-23)
         nano=event();device='nano-0123456789ab'

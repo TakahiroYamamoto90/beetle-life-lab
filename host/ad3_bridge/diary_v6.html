@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/static/diary_v6.css">
+<!-- Material Symbols (Google Fonts, Apache License 2.0). Offline, the icons are hidden (diary_v6/main.js). -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..600,0..1,0&display=block">
+<title>Beetle Life Lab · 幼虫の観察日記</title>
+</head>
+<body>
+<header>
+ <div class="titleblock"><h1><span class="ms" aria-hidden="true">menu_book</span>幼虫の観察日記</h1>
+  <p class="tagline">振動をきっかけにカメラが自動で観察した、幼虫の写真と活動の合図の記録です。</p></div>
+ <details class="menu">
+  <summary><span class="ms" aria-hidden="true">tune</span>詳しい記録・設定</summary>
+  <nav><a href="http://127.0.0.1:8765/">観察ノート</a><a href="/">取得画面</a><a href="/episodes">観察エピソード</a><a href="/review">振り返り</a>
+</nav>
+ </details>
+</header>
+<main>
+ <div class="toprow">
+  <h3><span class="ms" aria-hidden="true">photo_library</span>この日の観察ハイライト</h3>
+  <div class="bar">
+   <label>飼育ケース <select id="case"></select></label>
+   <span class="daynav">
+    <button type="button" id="prev" aria-label="前の記録のある日"><span class="ms" aria-hidden="true">chevron_left</span>前日</button>
+    <label class="sr" for="date">日付</label><select id="date"></select>
+    <button type="button" id="next" aria-label="次の記録のある日">翌日<span class="ms" aria-hidden="true">chevron_right</span></button>
+   </span>
+   <span id="info" class="muted"></span>
+  </div>
+ </div>
+ <div id="error" role="alert"></div>
+
+ <section class="block hlblock" id="hlSec" hidden>
+  <div class="hlgrid">
+   <div id="hl"></div>
+   <div class="facts vertical" id="facts" aria-label="この日のまとめ"></div>
+  </div>
+  <button type="button" id="allVisible" hidden></button>
+ </section>
+
+ <section class="block" id="galSec" hidden>
+  <div class="bhead"><h3><span class="ms" aria-hidden="true">collections</span>この日の代表写真</h3></div>
+  <div class="cards" id="gallery"></div>
+ </section>
+
+ <section class="block" id="tlSec" hidden>
+  <div class="bhead"><h3><span class="ms" aria-hidden="true">timeline</span>1日の流れ</h3>
+   <span class="filter" role="radiogroup" aria-label="表示する時間">
+    <label><input type="radio" name="zoom" value="day" checked> 24時間</label>
+    <label><input type="radio" name="zoom" value="rec"> 記録のある時間帯</label>
+   </span></div>
+  <div class="legend"><i class="lg sig"></i>振動の合図 <i class="lg meas"></i>計測中 <i class="lg none"></i>未計測
+    <i class="dot ai"></i>AI：写っている <i class="dot"></i>そのほかの写真</div>
+  <div class="daysvg" id="daysvg"></div>
+  <p class="tlcap" id="tlCap" aria-live="polite"></p>
+ </section>
+
+ <section class="block" id="seqSec" hidden>
+  <div class="bhead"><h3><span class="ms" aria-hidden="true">burst_mode</span>同じ方向からの連続観察</h3><span id="seqNote" class="muted"></span></div>
+  <p class="lead">AI が「写っている」と判定した方向でカメラが待機し、次の合図で同じ方向から撮り直した記録です。</p>
+  <div id="seqList"></div>
+  <details class="sub" id="seqMore" hidden><summary id="seqMoreSum"></summary><div id="seqMoreList"></div></details>
+ </section>
+
+ <section class="block" id="epSec" hidden>
+  <div class="bhead"><h3><span class="ms" aria-hidden="true">route</span>観察の記録</h3>
+   <span class="filter" role="radiogroup" aria-label="表示する合図">
+    <label><input type="radio" name="tlf" value="all" checked> すべて</label>
+    <label><input type="radio" name="tlf" value="photo"> 写真あり</label>
+   </span></div>
+  <div class="tlbar"><span id="tlNote" class="muted"></span><button type="button" id="tlOpen">すべて開く</button></div>
+  <div id="tlList"></div>
+ </section>
+
+ <details class="block whole" id="wholeSec" hidden>
+  <summary><span class="ms" aria-hidden="true">inventory_2</span>これまでの合計</summary>
+  <div class="facts" id="wholeFacts"></div>
+ </details>
+
+</main>
+<script src="/observation_view.js"></script>
+<script type="module" src="/static/diary_v6/main.js"></script>
+</body>
+</html>

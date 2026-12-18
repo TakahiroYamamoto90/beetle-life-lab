@@ -5,12 +5,14 @@
  --observe:#3cc4b4;--act:#f29b38;--done:#62c97a;--wait:#8d9b9a;--in:#3cc4b4;--out:#d9b25c;--cand:rgba(242,155,56,.18);--arm:rgba(160,170,170,.28);--low:#9db4ff}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:#050a0c;color:var(--ink);font-family:system-ui,"Yu Gothic UI","Yu Gothic","Hiragino Sans",sans-serif;overflow:hidden}
-#viewport{position:fixed;inset:0 0 56px 0;display:flex;align-items:center;justify-content:center}
+#viewport{position:fixed;inset:44px 0 56px 0;display:flex;align-items:center;justify-content:center}
 body.rec #viewport{bottom:0}
+.observation-mode-gutter{position:fixed;inset:0 0 auto;height:44px;display:flex;align-items:center;justify-content:center;pointer-events:none;z-index:8}
+.observation-mode-gutter .observation-mode-badge{margin:0;padding:3px 12px;border-width:1px;border-radius:8px;font-size:13px;line-height:1.25;box-shadow:none}
 #stage{width:1920px;height:1080px;flex:none;background:var(--bg);transform-origin:center center;display:grid;
  grid-template-rows:118px 1fr 210px 40px;gap:16px;padding:18px 28px 10px}
 /* top: brand, 6-step navigator, replay tag */
-.top{display:grid;grid-template-columns:230px 1fr 290px;gap:18px;align-items:center}
+.top{display:grid;grid-template-columns:230px 1fr 410px;gap:18px;align-items:center}
 .brand b{display:block;white-space:nowrap;font-size:26px;letter-spacing:-.01em}
 .brand span{font-size:15px;color:var(--muted)}
 .nav{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
@@ -34,6 +36,11 @@ body.rec #viewport{bottom:0}
 .mode{text-align:right}
 .replay{display:inline-block;white-space:nowrap;font-size:15px;font-weight:700;padding:5px 12px;border-radius:9px;border:1px solid var(--muted);color:var(--ink)}
 .clock{display:block;white-space:nowrap;margin-top:8px;font-size:18px;font-variant-numeric:tabular-nums;color:var(--muted)}
+.observation-mode-badge{display:block;margin-top:8px;padding:10px 14px;border:2px solid var(--observe);border-radius:12px;background:#103735;color:#baf4e7;font-size:19px;line-height:1.25;font-weight:850;text-align:center;box-shadow:0 0 0 3px rgba(60,196,180,.16)}
+.observation-mode-badge.mode-explore{border-color:#77aaff;background:#172e48;color:#d7e8ff;box-shadow:0 0 0 3px rgba(119,170,255,.16)}
+.observation-mode-badge.mode-hold{border-color:var(--act);background:#41301a;color:#ffe0aa;box-shadow:0 0 0 3px rgba(242,155,56,.16)}
+.observation-mode-badge.mode-unknown{border-color:#738482;background:#263231;color:#d3dcda;box-shadow:none}
+#flowClose{margin-left:0}
 /* middle: real machine video + clues */
 .middle{display:grid;grid-template-columns:1fr 800px;gap:18px;min-height:0;position:relative}
 /* state-transition overlay (click the navigator) */

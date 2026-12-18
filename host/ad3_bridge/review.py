@@ -682,7 +682,56 @@ class ReviewStore:
                     xiao_forest_activity=xiao_forest, shadow_triggers=shadow, lowfreq=lowfreq,
                     biological_activity='UNKNOWN')
 
-    def wave(self, run, t0, t1):
+    def windows(self, run, step=None):
+        """観察日記 v6 hour overview: the run's observation-trigger inputs as recorded live
+        (trigger_windows.csv, 250 ms windows: forest probability, CH2 1-40 Hz ratio to its trailing
+        floor, active, arm-masked) and the 1-40 Hz RMS per channel (review cache, mV), binned to step
+        seconds (default 1 s; the bin keeps the maximum so peaks survive, masked/active if any window
+        was). Read-only. The waveform is never read here: a missing RMS cache is filled by the
+        background worker and rms_status says PENDING. A run without trigger_windows.csv (older B2
+        runs) returns source NONE with empty series, not values computed on the fly."""
+        path = self.directory(run)
+        manifest = json.loads((path / 'manifest.json').read_text(encoding='utf-8'))
+        step = 1.0 if step is None else max(0.25, min(10.0, float(step)))
+        duration = (path / 'samples.f64').stat().st_size / 16 / FS
+        nb = max(1, int(math.ceil(duration / step)))
+        fp, ratio = [None] * nb, [None] * nb
+        active, masked = [0] * nb, [0] * nb
+        hi = lambda cur, v: v if cur is None else max(cur, v)
+        file, source = path / 'trigger_windows.csv', 'NONE'
+        if file.is_file():
+            source = 'LIVE_RECORD'
+            with file.open(newline='', encoding='utf-8') as stream:
+                for row in csv.DictReader(stream):
+                    try:
+                        i = min(nb - 1, int(float(row['t_center_s']) // step))
+                    except (KeyError, ValueError):
+                        continue
+                    if row.get('forest_p'):
+                        fp[i] = hi(fp[i], float(row['forest_p']))
+                    if row.get('ratio'):
+                        ratio[i] = hi(ratio[i], float(row['ratio']))
+                    active[i] |= row.get('active') == '1'
+                    masked[i] |= row.get('masked') == '1'
+        ch1, ch2, rms_status = [None] * nb, [None] * nb, 'PENDING'
+        rows = self._low_rows(path, compute=False)
+        if rows is not None:
+            rms_status = 'OK'
+            for t, a, b in zip(*rows):
+                if not (math.isfinite(t) and math.isfinite(a) and math.isfinite(b)):
+                    continue
+                i = min(nb - 1, max(0, int(t // step)))
+                ch1[i], ch2[i] = hi(ch1[i], float(a) * 1e3), hi(ch2[i], float(b) * 1e3)
+        r = lambda v, k: None if v is None else round(v, k)
+        model = self.forest or {}
+        return dict(run=run, started_at_pc=manifest.get('started_at_pc'), duration_s=round(duration, 3), step_s=step,
+                    source=source, forest_threshold=model.get('threshold'), ratio_min=lowfreq_activity.RATIO_MIN,
+                    t=[round((i + .5) * step, 3) for i in range(nb)], forest_p=[r(v, 4) for v in fp],
+                    ratio=[r(v, 3) for v in ratio], active=[int(v) for v in active], masked=[int(v) for v in masked],
+                    rms_status=rms_status, unit='mV', ch1_rms=[r(v, 5) for v in ch1], ch2_rms=[r(v, 5) for v in ch2],
+                    biological_activity='UNKNOWN')
+
+    def wave(self, run, t0, t1, points=None):
         path = self.directory(run)
         raw = self.samples(path)
         t0, t1 = float(t0), float(t1)
@@ -694,10 +743,13 @@ class ReviewStore:
         if b - a < 2:
             raise ValueError('Time range is outside the recording')
         x = np.asarray(raw[a:b])
+        # 観察日記 v3: AC RMS (mean removed) of the samples in the window, mV, same unit as the envelope
+        rms_ac = [round(float(np.sqrt(np.mean((x[:, k] - x[:, k].mean()) ** 2))) * 1e3, 5) for k in (0, 1)]
         x = (x - np.median(x, axis=0)) * 1e3
-        bins = min(WAVE_POINTS, b - a)
+        bins = min(WAVE_POINTS if points is None else max(20, min(WAVE_POINTS, int(points))), b - a)
         edges = np.linspace(0, b - a, bins + 1).astype(int)
-        out = dict(t0=a / FS, t1=b / FS, t=[], ch1_min=[], ch1_max=[], ch2_min=[], ch2_max=[])
+        out = dict(t0=a / FS, t1=b / FS, t=[], ch1_min=[], ch1_max=[], ch2_min=[], ch2_max=[],
+                   unit='mV', ch1_rms_ac=rms_ac[0], ch2_rms_ac=rms_ac[1])
         for i in range(bins):
             part = x[edges[i]:max(edges[i + 1], edges[i] + 1)]
             out['t'].append(round((a + (edges[i] + edges[i + 1]) / 2) / FS, 6))
@@ -1104,6 +1156,7 @@ class ReviewStore:
         request = manifest.get('request') or {}
         return dict(run=run, started_at_pc=manifest.get('started_at_pc'), duration_s=round(end, 2),
                     case_id=request.get('case_id') or '', note=request.get('note') or '',
+                    observation_mode=manifest.get('observation_mode'),
                     forwarding=(path / 'delivery.jsonl').is_file(),
                     video=dict(available=bool(video.get('available')), offset_source=video.get('offset_source'),
                                content_box=video.get('content_box')),
@@ -1136,24 +1189,53 @@ class ReviewStore:
             end = size / 16 / FS
             request = manifest.get('request') or {}
             candidates = read_jsonl(path / 'candidates.jsonl') if (path / 'candidates.jsonl').is_file() else []
-            photos, counts = [], dict(captures=0, failed=0, waits=0)
+            photos, counts, wait_reasons, waits_pc = [], dict(captures=0, failed=0, waits=0), {}, []
+            outcomes = []  # 観察日記 v2 timeline: every decided step, tied to its candidate
+            # 観察日記 v3: what the arm did (PC receipt of the MCU's lines; executed facts only)
+            arm_log = [dict(kind=r.get('kind'), pose=r.get('pose'), seq=r.get('candidate_seq'), action_id=r.get('action_id'),
+                            time_pc=r.get('received_at_pc'))
+                       for r in (read_jsonl(path / ACTUATION_FILE) if (path / ACTUATION_FILE).is_file() else [])
+                       if r.get('kind') in ('MOVE_BEGIN', 'CAPTURE_BEGIN', 'PARK_BEGIN', 'PARK_DONE', 'PARK_FAILED')]
+            capture_pc = {a['action_id']: a['time_pc'] for a in arm_log if a['kind'] == 'CAPTURE_BEGIN' and a['action_id']}
             for record in read_jsonl(path / 'delivery.jsonl') if (path / 'delivery.jsonl').is_file() else []:
                 if record.get('status') != 'acknowledged':
                     continue
-                for step in [record.get('observation')] + list(record.get('follow_ups') or []):
+                for index, step in enumerate([record.get('observation')] + list(record.get('follow_ups') or [])):
+                    if step and step.get('action') == 'NONE' and index:  # v3: why the episode ended (recorded reasons)
+                        outcomes.append(dict(seq=record.get('candidate_seq'), step=index, kind='END', action_id=None, pose=None,
+                                             time_pc=step.get('received_at_pc') or record.get('received_at_pc'),
+                                             reasons=[c for c in step.get('reason_codes') or [] if c != 'EPISODE_FOLLOW_UP'],
+                                             capture_reason=None))
                     if not step or step.get('action') in (None, 'NONE'):
                         continue
                     capture = (step.get('result') or {}).get('capture')
+                    outcomes.append(dict(seq=record.get('candidate_seq'), step=index, action_id=step.get('action_id'),
+                                         time_pc=step.get('received_at_pc') or record.get('received_at_pc'),
+                                         kind='WAIT' if step.get('action') == 'WAIT' else ('PHOTO' if capture == 'SUCCESS' else 'FAILED'),
+                                         pose=step.get('target_pose') or POSE_OF_ACTION.get(step.get('action')),
+                                         reasons=[c for c in step.get('reason_codes') or [] if c not in
+                                                  ('PASSIVE_CANDIDATE_NEW', 'LIGHT_UNKNOWN', 'MODEL_UNVERIFIED', 'EPISODE_FOLLOW_UP')],
+                                         capture_reason=(step.get('result') or {}).get('reason')))
                     if step.get('action') == 'WAIT':
                         counts['waits'] += 1
+                        waits_pc.append(step.get('received_at_pc') or record.get('received_at_pc'))
+                        for code in step.get('reason_codes') or []:  # 観察日記 v2: why it waited
+                            if code not in ('PASSIVE_CANDIDATE_NEW', 'LIGHT_UNKNOWN', 'MODEL_UNVERIFIED'):
+                                wait_reasons[code] = wait_reasons.get(code, 0) + 1
                     elif capture == 'SUCCESS':
                         counts['captures'] += 1
                     elif capture:
                         counts['failed'] += 1
                     if capture == 'SUCCESS' and step.get('image_verified') is True and step.get('image_url'):
+                        # time_pc: PC receipt of the decision (capture follows within seconds); step: order in
+                        # the episode; ai: stored Vision model output, shown apart from the human labels (v2)
                         photos.append(dict(action_id=step.get('action_id'), url=step['image_url'],
                                            pose=step.get('target_pose') or POSE_OF_ACTION.get(step.get('action')),
-                                           candidate_seq=record.get('candidate_seq')))
+                                           candidate_seq=record.get('candidate_seq'),
+                                           time_pc=step.get('received_at_pc') or record.get('received_at_pc'),
+                                           step=index, ai=ai_of(step),
+                                           # v3: capture start as the PC received it (None for runs without actuation.jsonl)
+                                           captured_pc=capture_pc.get(step.get('action_id'))))
             marks, _ = marks_and_offset(read_jsonl(path / REVIEW_FILE))
             ranges = episode_ranges(marks, end)
             answers = [episode_answers(ranges, marks, c['t_start_s'], c['t_end_s']) for c in candidates]
@@ -1166,9 +1248,34 @@ class ReviewStore:
                 video=(manifest.get('video') or {}).get('status') == 'RECORDED',
                 candidates=len(candidates), answered=sum(1 for a in answers if a),
                 answer_counts={k: sum(1 for a in answers if k in a) for k in EPISODE_RANGES},
-                photos=photos, low_activity=lowfreq_activity.summary(low) if low else dict(status='PENDING'), **counts))
+                photos=photos, low_activity=lowfreq_activity.summary(low) if low else dict(status='PENDING'),
+                # 観察日記 v2: candidate start times (s from the run start), WAIT times (PC receipt) and reasons
+                candidate_offsets_s=[c.get('t_start_s') for c in candidates], waits_pc=waits_pc,
+                wait_reasons=wait_reasons,
+                # 観察日記 v2 timeline: what started each signal (not a larva detection) and every decided step
+                signals=[dict(seq=c.get('candidate_seq'), t_s=c.get('t_start_s'), **{k: v for k, v in trigger_of(c).items()
+                                                                                       if k in ('by', 'forest_p', 'ratio', 'b2_score')})
+                         for c in candidates],
+                outcomes=outcomes, arm=arm_log,
+                observation_mode=(manifest.get('observation_mode') or {}).get('effective'), **counts))
         entries.sort(key=lambda r: r['started_at_pc'] or '', reverse=True)
-        return dict(entries=entries, mock_runs=mock, biological_activity='UNKNOWN')
+        return dict(entries=entries, mock_runs=mock, biological_activity='UNKNOWN', trigger_scales=self.trigger_scales())
+
+    def trigger_scales(self):
+        """観察日記 v3: what the trigger scores mean, so the page never compares them on one scale.
+        forest: mean leaf value of the low-frequency forest (0-1, not a calibrated probability);
+        ratio: CH2 1-40 Hz RMS over its trailing floor; b2: robust score of the 300-1500 Hz band.
+        Thresholds are the frozen ones (model file, lowfreq_activity.RATIO_MIN, improved_config.json)."""
+        b2_on = None
+        try:
+            config = json.loads((Path(__file__).resolve().parents[2] / 'analysis/passive_detection/improved_config.json').read_text(encoding='utf-8'))
+            b2_on = (config.get('models') or {}).get('B2_guarded_mad', {}).get('on')
+        except (OSError, ValueError, AttributeError):
+            pass
+        forest = self.forest or {}
+        return dict(forest=dict(min=0, max=1, threshold=forest.get('threshold'), model=forest.get('name'), status=forest.get('status')),
+                    ratio=dict(min=0, max=None, threshold=lowfreq_activity.RATIO_MIN),
+                    b2=dict(min=None, max=None, threshold=b2_on))
 
     def spectrogram(self, run, v0=None, v1=None, cols=1200):
         """Log-frequency power spectrogram of the video's audio over video time [v0, v1]."""

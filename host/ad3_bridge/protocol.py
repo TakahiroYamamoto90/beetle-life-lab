@@ -169,8 +169,8 @@ class XiaoLink:
             if not self.state.get('writable') or self.state.get('corrupt_segments', 0):
                 reason = self.state.get('storage_reason') or 'unknown'
                 hint = (' - log full: export and rotate it (scripts/evidence_client.py --rotate)'
-                        if reason == 'SPACE_RESERVE_REACHED' else '')
-                raise RuntimeError(f'XIAO Evidence storage unavailable ({reason}, corrupt_segments='
+                        if reason in ('SPACE_RESERVE_REACHED', 'SEGMENTS_FULL') else '')
+                raise RuntimeError(f'Evidence device storage unavailable ({reason}, corrupt_segments='
                                    f"{self.state.get('corrupt_segments', 0)}){hint}")
             self.device_id = self.state['device_id']
             self.boot_id = self.state['boot_id']

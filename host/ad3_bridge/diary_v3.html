@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/static/diary_v3.css">
+<!-- Material Symbols (Google Fonts, Apache License 2.0). Offline, the icons are hidden (diary_v2/main.js). -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..600,0..1,0&display=block">
+<title>Beetle Life Lab · 観察日記</title>
+</head>
+<body>
+<header>
+ <div><div class="eyebrow">BEETLE LIFE LAB / 幼虫の観察日記</div><h1><span class="ms" aria-hidden="true">menu_book</span>観察日記</h1></div>
+ <nav><a href="http://127.0.0.1:8765/">観察ノート</a><a href="/">取得画面</a><a href="/episodes">観察エピソード</a><a href="/review">振り返り</a><a href="/diary-v2" id="v2link">前の版</a><a href="/diary" id="v1link">旧版の日記</a></nav>
+</header>
+<main>
+ <div class="bar">
+  <label>ケース <select id="case"></select></label>
+  <span class="daynav">
+   <button type="button" id="prev" aria-label="前の記録のある日"><span class="ms" aria-hidden="true">chevron_left</span>前日</button>
+   <label class="sr" for="date">日付</label><select id="date"></select>
+   <button type="button" id="next" aria-label="次の記録のある日">翌日<span class="ms" aria-hidden="true">chevron_right</span></button>
+  </span>
+  <span id="info" class="muted"></span>
+ </div>
+ <div id="error" role="alert"></div>
+
+ <section class="block" id="hlSec" hidden>
+  <div class="bhead"><h3><span class="ms" aria-hidden="true">photo_library</span>今日のハイライト</h3><button type="button" id="allVisible" hidden></button></div>
+  <div id="hl"></div>
+  <div class="cards" id="hlMore"></div>
+  <div class="facts" id="facts"></div>
+ </section>
+
+ <section class="block" id="tlSec" hidden>
+  <div class="bhead"><h3><span class="ms" aria-hidden="true">timeline</span>1日の流れ</h3>
+   <span class="legend"><i class="lg sig"></i>振動の合図 <i class="lg meas"></i>観察中
+    <i class="dot ai"></i>写っている <i class="dot"></i>そのほかの写真</span></div>
+  <div class="daysvg" id="daysvg"></div>
+  <p class="tlcap" id="tlCap" aria-live="polite"></p>
+ </section>
+
+ <section class="block" id="epSec" hidden>
+  <div class="bhead"><h3><span class="ms" aria-hidden="true">route</span>観察の記録</h3>
+   <span class="filter" role="radiogroup" aria-label="表示する合図">
+    <label><input type="radio" name="tlf" value="all" checked> すべて</label>
+    <label><input type="radio" name="tlf" value="photo"> 写真あり</label>
+   </span></div>
+  <div class="tlbar"><span id="tlNote" class="muted"></span><button type="button" id="tlOpen">すべて開く</button></div>
+  <div id="tlList"></div>
+ </section>
+
+ <details class="block whole" id="listSec" hidden>
+  <summary><span class="ms" aria-hidden="true">event_note</span>計測ごとの記録</summary>
+  <span class="filter" role="radiogroup" aria-label="表示する記録">
+   <label><input type="radio" name="flt" value="all" checked> すべて</label>
+   <label><input type="radio" name="flt" value="visible"> 人が確認</label>
+  </span>
+  <p class="muted" id="listNote"></p>
+  <div id="records"></div>
+ </details>
+
+ <details class="block whole" id="wholeSec" hidden>
+  <summary><span class="ms" aria-hidden="true">inventory_2</span>これまでの合計</summary>
+  <div class="facts" id="wholeFacts"></div>
+ </details>
+
+</main>
+<script src="/observation_view.js"></script>
+<script type="module" src="/static/diary_v3/main.js"></script>
+</body>
+</html>

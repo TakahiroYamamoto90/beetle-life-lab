@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/static/diary_v2.css">
+<!-- Material Symbols (Google Fonts, Apache License 2.0). Offline, the icons are hidden (diary_v2/main.js). -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..600,0..1,0&display=block">
+<title>Beetle Life Lab · 観察日記</title>
+</head>
+<body>
+<header>
+ <div><div class="eyebrow">BEETLE LIFE LAB / 幼虫の観察日記</div><h1><span class="ms" aria-hidden="true">menu_book</span>観察日記</h1></div>
+ <nav><a href="http://127.0.0.1:8765/">観察ノート</a><a href="/">取得画面</a><a href="/episodes">観察エピソード</a><a href="/review">振り返り（原波形）</a><a href="/diary" id="v1link">旧版の日記</a></nav>
+</header>
+<main>
+ <div class="bar">
+  <label>ケース <select id="case"></select></label>
+  <span class="daynav">
+   <button type="button" id="prev" aria-label="前の記録のある日"><span class="ms" aria-hidden="true">chevron_left</span>前日</button>
+   <label class="sr" for="date">日付</label><select id="date" title="記録のある日"></select>
+   <button type="button" id="next" aria-label="次の記録のある日">翌日<span class="ms" aria-hidden="true">chevron_right</span></button>
+  </span>
+  <span id="info" class="muted"></span>
+ </div>
+ <div id="error" role="alert"></div>
+
+ <section class="dayhead" id="dayhead" hidden>
+  <h2 id="dayTitle"></h2>
+  <p class="range" id="range"></p>
+ </section>
+
+ <section class="block" id="hlSec" hidden>
+  <div class="bhead"><h3><span class="ms" aria-hidden="true">photo_library</span>観測ハイライト</h3><button type="button" id="allVisible" hidden></button></div>
+  <div id="hl"></div>
+  <div class="cards" id="hlMore"></div>
+  <details class="sub" id="aiBox" hidden>
+   <summary id="aiSum"></summary>
+   <p class="muted">画像AI（Grove Vision AI V2 のモデル）が可視判定（可視クラスのスコア 80 以上）し、人がまだ確認していない写真です。スコアはモデルの判定スコアで、確率や正解率ではありません。人が確認するまで「確認済み」にはしません。</p>
+   <div class="cards" id="aiCards"></div>
+  </details>
+  <details class="sub" id="otherBox" hidden>
+   <summary id="otherSum"></summary>
+   <p class="muted">そのほかの写真（画像AIの非可視判定、判定なし、人が非可視・不明と確認したもの）から、1 回の観察につき 1 枚ずつ。すべての写真は下の「観測エピソード」にあります。</p>
+   <div class="cards" id="otherCards"></div>
+  </details>
+  <div class="facts" id="facts"></div>
+  <p class="sentence" id="sentence"></p>
+ </section>
+
+ <section class="block" id="tlSec" hidden>
+  <div class="bhead"><h3><span class="ms" aria-hidden="true">timeline</span>1日の観測タイムライン</h3>
+   <span class="legend"><i class="lg sig"></i>合図の数 <i class="lg meas"></i>計測した時間 <i class="lg none"></i>計測なし
+    <i class="dot human"></i>人が可視を確認 <i class="dot ai"></i>画像AIの可視判定（人は未確認） <i class="dot"></i>そのほかの写真</span></div>
+  <div class="daysvg" id="daysvg"></div>
+  <p class="tlcap" id="tlCap" aria-live="polite">時間帯を押すと、その時間の計測分数・合図・写真の数が出ます。</p>
+  <p class="muted">時間ごとに計測した長さが違うため、棒の高さで活動の多さは比べられません。計測なしの時間に棒は描きません（合図の有無は分かりません）。計測ありで合図 0 回の時間は「0」と書きます。写真は 30 分ごとにまとめ、数が 2 枚以上なら丸の中に数を書いています。</p>
+ </section>
+
+ <section class="block" id="epSec" hidden>
+  <div class="bhead"><h3><span class="ms" aria-hidden="true">route</span>観測エピソード（合図ごと）</h3>
+   <span class="filter" role="radiogroup" aria-label="表示する合図">
+    <label><input type="radio" name="tlf" value="all" checked> すべて</label>
+    <label><input type="radio" name="tlf" value="photo"> 写真あり</label>
+    <label><input type="radio" name="tlf" value="visible"> 人が可視を確認</label>
+   </span></div>
+  <p class="muted">合図の時刻は振動の記録の時刻、写真の時刻は撮影開始を PC が受け取った時刻で、別のものです。合図と写真は記録の番号でつないでいます（時刻が近いだけではつないでいません）。間に計測していない時間をはさむ間隔はそう書いています。</p>
+  <div class="tlbar"><span id="tlNote" class="muted"></span><button type="button" id="tlOpen">すべて開く</button></div>
+  <div id="tlList"></div>
+ </section>
+
+ <details class="block whole" id="listSec" hidden>
+  <summary><span class="ms" aria-hidden="true">event_note</span>計測ごとの記録（計測単位の詳細）</summary>
+  <span class="filter" role="radiogroup" aria-label="表示する記録">
+   <label><input type="radio" name="flt" value="all" checked> すべての記録</label>
+   <label><input type="radio" name="flt" value="visible"> 人が幼虫を確認した写真を含む記録</label>
+  </span>
+  <p class="muted" id="listNote"></p>
+  <div id="records"></div>
+ </details>
+
+ <details class="block whole" id="wholeSec" hidden>
+  <summary><span class="ms" aria-hidden="true">inventory_2</span>ケース全体の記録（全期間の集計）</summary>
+  <div class="facts" id="wholeFacts"></div>
+ </details>
+
+ <p class="honest"><span class="ms" aria-hidden="true">info</span>この日記は、計測の記録を日付ごとにまとめたものです。幼虫が動いたかどうかは判定していません（わからない）。「人が可視を確認」は観察ノートで人が付けたラベル、「画像AI」はモデルの判定スコア、「活動の合図」は振動の判定で、それぞれ分けて表示しています。振動の大きさやスコアは幼虫の活動の確かさではありません。計測は断続的で、24 時間の見守りではありません。</p>
+</main>
+<script src="/observation_view.js"></script>
+<script type="module" src="/static/diary_v2/main.js"></script>
+</body>
+</html>
